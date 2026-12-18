@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XAUUSD Workbench</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/chart.js" defer></script>
+  <script src="/app.mjs" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell topbar">
+      <div class="brand"><span class="mark" aria-hidden="true">Au</span><strong>Gold Workbench</strong></div>
+      <nav aria-label="Workspace">
+        <button class="nav-item active" id="market-tab" aria-pressed="true">Market</button>
+        <button class="nav-item" id="replay-tab" aria-pressed="false">Backtest</button>
+      </nav>
+      <span class="read-only">Manual trading</span>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-label="Gold market overview">
+      <div>
+        <div class="eyebrow">SPOT GOLD / US DOLLAR</div>
+        <h1>XAU<span>USD</span></h1>
+      </div>
+      <div class="quotes">
+        <div><small id="bid-label">Bid</small><strong id="bid">—</strong></div>
+        <div><small>Ask</small><strong id="ask">—</strong></div>
+        <div><small>Spread</small><strong id="spread">—</strong></div>
+        <div class="feed"><small>Market data</small><strong id="source">Connecting</strong><span id="quote-time"></span></div>
+      </div>
+    </section>
+    <section class="workspace">
+      <section class="card chart-card" aria-label="XAUUSD chart">
+        <div class="card-head chart-head">
+          <div><h2>XAUUSD chart</h2><small id="chart-caption">Bid candles · UTC</small></div>
+          <div class="toolbar" aria-label="Chart controls">
+            <button class="chip active" type="button" data-interval="5" aria-pressed="true">5m</button>
+            <button class="chip" type="button" data-interval="15" aria-pressed="false">15m</button>
+            <button class="chip" type="button" data-interval="60" aria-pressed="false">1h</button>
+            <button class="chip fit" id="fit-chart" type="button">Fit</button>
+          </div>
+        </div>
+        <div class="chart-body">
+          <div id="chart"></div>
+          <div id="chart-empty" class="chart-empty"><span class="excerpt" aria-hidden="true">Au</span><strong>Loading gold prices</strong></div>
+        </div>
+        <div class="chart-foot"><span><i class="entry"></i>Entry <i class="stop"></i>Stop <i class="target"></i>Target</span><span id="ohlc"></span></div>
+      </section>
+
+      <aside class="card side" id="market-panel">
+        <div class="card-head"><div><h2>Trade setup</h2><small>Session breakout and retest</small></div></div>
+        <div class="panel-body">
+          <label>Session<select id="market-session"><option>New York</option><option>London</option></select></label>
+          <div class="status" id="market-status" aria-live="polite">Connecting</div>
+          <p class="hint" id="status-detail">Looking for current XAUUSD quotes.</p>
+          <dl class="levels">
+            <div><dt>Entry zone</dt><dd id="entry-level">—</dd></div>
+            <div><dt>Stop-loss</dt><dd id="stop-level">—</dd></div>
+            <div><dt>Take-profit</dt><dd id="target-level">—</dd></div>
+            <div><dt>Planned reward / risk</dt><dd id="reward-risk">—</dd></div>
+          </dl>
+          <form id="track-form" hidden>
+            <label>Your actual fill<input id="manual-fill" type="number" min="0.01" step="0.01" required></label>
+            <button class="primary" type="submit">Track my trade</button>
+          </form>
+          <button type="button" class="secondary" id="finish-trade" hidden>Stop tracking</button>
+          <button type="button" class="secondary" id="pause-alerts">Pause setup alerts</button>
+          <p class="hint compact">Check your trading platform's quotes and restricted news calendar before acting on an alert.</p>
+        </div>
+      </aside>
+
+      <aside class="card side" id="replay-panel" hidden>
+        <div class="card-head"><div><h2>Run a backtest</h2><small>Session breakout and retest</small></div></div>
+        <form id="replay-form" class="panel-body">
+          <div class="form-grid">
+            <label>From (UTC)<input type="date" name="from" required></label>
+            <label>Through (UTC)<input type="date" name="to" required></label>
+          </div>
+          <label>Session<select name="session"><option>New York</option><option>London</option></select></label>
+          <div class="form-grid">
+            <label>Target (R)<input type="number" name="targetR" value="1.5" min=".5" max="5" step=".1" required></label>
+            <label>Max spread ($)<input type="number" name="maxSpread" value=".70" min=".01" max="10" step=".01" required></label>
+            <label>Entry delay (s)<input type="number" name="delaySeconds" value="5" min="0" max="60" step="1" required></label>
+            <label>Slippage per side ($)<input type="number" name="slippage" value=".10" min="0" max="5" step=".01" required></label>
+          </div>
+          <label>Round-trip cost per oz ($)<input type="number" name="commission" value=".07" min="0" max="5" step=".01" required></label>
+          <details>
+            <summary>Use your own tick CSV</summary>
+            <input id="tick-file" type="file" accept=".csv,text/csv">
+            <small>Use timestamp, bid, and ask columns. Leave empty to use Dukascopy.</small>
+          </details>
+          <button class="primary" id="run-replay" type="submit">Run backtest</button>
+          <button class="secondary" id="load-sample" type="button">View completed sample</button>
+          <p class="hint compact" id="replay-status" aria-live="polite">Up to 31 days per run. Initial downloads can take a few minutes.</p>
+        </form>
+      </aside>
+    </section>
+
+    <section class="card results" id="results" hidden>
+      <div class="card-head">
+        <div><h2>Backtest results</h2><small id="report-summary"></small></div>
+        <button class="secondary" id="export-trades" type="button">Export trades</button>
+      </div>
+      <div class="metrics" id="metrics"></div>
+      <p id="comparison" class="hint results-note"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Entry (UTC)</th><th>Side</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit</th><th>Outcome</th><th>Net R</th></tr></thead>
+          <tbody id="trade-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <footer><span>Charting by <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView</a></span><a href="/chart-license" target="_blank" rel="noreferrer">Chart license</a></footer>
+  </main>
+</body>
+</html>
