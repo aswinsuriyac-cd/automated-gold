@@ -85,7 +85,7 @@ export function aggregateBars(bars, duration) {
   return groups
 }
 
-export function findSetups(bars, settings, asOf = Infinity) {
+function scanSetups(bars, settings, asOf) {
   const config = sessions[settings.session]
   const localTime = clock(config.timeZone)
   const m15 = 3 * M5
@@ -149,22 +149,71 @@ export function findSetups(bars, settings, asOf = Infinity) {
     })
     day.signaled = true
   }
-  return setups
+  return { setups, day }
+}
+
+export function findSetups(bars, settings, asOf = Infinity) {
+  return scanSetups(bars, settings, asOf).setups
+}
+
+function sessionWindow(name, now) {
+  const config = sessions[name]
+  const localTime = clock(config.timeZone)
+  const minuteMs = 60_000
+  const bounds = time => {
+    const { date, minute } = localTime(time)
+    const start = Math.floor(time / minuteMs) * minuteMs + (config.start - minute) * minuteMs
+    return { date, start, rangeEndsAt: start + 30 * minuteMs, end: start + (config.end - config.start) * minuteMs }
+  }
+  const today = bounds(now)
+  let next = today
+  while (next.end <= now || [0, 6].includes(new Date(next.start).getUTCDay())) {
+    next = bounds(next.start + DAY)
+  }
+  return { name, ...today, nextStart: next.start, nextEnd: next.end }
+}
+
+export function inspectSession(bars, settings, now, selection = settings.session) {
+  const windows = (selection === 'Auto' ? Object.keys(sessions) : [selection])
+    .map(name => sessionWindow(name, now)).sort((a, b) => a.nextStart - b.nextStart)
+  const window = windows[0]
+  const { setups, day } = scanSetups(bars, { ...settings, session: window.name }, now)
+  const recentSetup = setups.at(-1) ?? null
+  const setup = recentSetup?.expiresAt > now ? recentSetup : null
+  const today = day?.date === window.date ? day : null
+  let phase = 'waiting-breakout'
+  if (window.nextStart !== window.start || now < window.start) phase = 'outside-window'
+  else if (now < window.rangeEndsAt) phase = 'building-range'
+  else if (today?.count !== 6) phase = 'incomplete-range'
+  else if (setup) phase = 'confirmed'
+  else if (today.signaled) phase = 'expired'
+  else if (today.breakout && now <= today.breakout.time + 3 * M5) phase = 'waiting-retest'
+  return {
+    setup, recentSetup,
+    session: {
+      ...window, phase,
+      range: today?.count ? { high: today.high, low: today.low, candles: today.count } : null,
+      breakout: today?.breakout ?? null,
+    },
+  }
+}
+
+export function inspectEntry(setup, tick, settings, now = tick.time) {
+  const price = setup.direction > 0 ? tick.ask : tick.bid
+  if (now >= setup.expiresAt) return { blockedBy: 'expired' }
+  if (tick.time < setup.confirmedAt + settings.delaySeconds * 1_000) return { blockedBy: 'delay' }
+  if (tick.ask - tick.bid > settings.maxSpread) return { blockedBy: 'spread' }
+  const entry = round(price + setup.direction * settings.slippage)
+  if (price < setup.entryLow || price > setup.entryHigh || entry < setup.entryLow || entry > setup.entryHigh) {
+    return { blockedBy: 'outside-zone' }
+  }
+  const risk = (entry - setup.stop) * setup.direction
+  if (risk <= 0) return { blockedBy: 'outside-zone' }
+  return { plan: { entry, target: round(entry + setup.direction * risk * settings.targetR), risk } }
 }
 
 export function entryPlan(setup, tick, settings, now = tick.time) {
-  const price = setup.direction > 0 ? tick.ask : tick.bid
-  if (now >= setup.expiresAt || tick.time < setup.confirmedAt + settings.delaySeconds * 1_000) {
-    return null
-  }
-  if (tick.ask - tick.bid > settings.maxSpread || price < setup.entryLow || price > setup.entryHigh) {
-    return null
-  }
-  const entry = round(price + setup.direction * settings.slippage)
-  if (entry < setup.entryLow || entry > setup.entryHigh) return null
-  const risk = (entry - setup.stop) * setup.direction
-  if (risk <= 0) return null
-  return { entry, target: round(entry + setup.direction * risk * settings.targetR), risk }
+  return inspectEntry(setup, tick, settings, now).plan ?? null
 }
 
 export function getExitReason(position, tick) {

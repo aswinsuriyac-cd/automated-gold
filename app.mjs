@@ -5,6 +5,10 @@ const dollars = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maxim
 const priceText = price => Number.isFinite(price) ? dollars.format(price) : '—'
 const utc = time => new Date(time).toISOString().slice(0, 19).replace('T', ' ')
 const dateOnly = time => new Date(time).toISOString().slice(0, 10)
+const localTime = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+const localDayTime = new Intl.DateTimeFormat(undefined, {
+  weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+})
 const formatR = value => value === null ? '—' : (value > 0 ? '+' : '') + value.toFixed(2) + 'R'
 const palette = { entry: '#e8bd67', stop: '#ee8d84', target: '#6bd4aa' }
 const intervalButtons = [...document.querySelectorAll('[data-interval]')]
@@ -34,6 +38,7 @@ let snapshot
 let archive
 let report
 let selectedTrade
+let reviewedSetup
 let tracked = readTracked()
 let paused = false
 let requestInProgress = false
@@ -74,16 +79,19 @@ function secondsFor(time) {
   return Math.floor(time / (interval * 60_000)) * (interval * 60)
 }
 
-function plotLevels(levels) {
+function plotLevels(levels, range = null, prior = false) {
   for (const line of priceLines) candles.removePriceLine(line)
   priceLines = []
-  if (!levels) return
-  const options = [
-    [levels.entry, 'Entry', palette.entry, chartApi.LineStyle.Dashed],
-    [levels.stop, 'Stop', palette.stop, chartApi.LineStyle.Solid],
-    [levels.target, 'Target', palette.target, chartApi.LineStyle.Solid],
-  ]
-  if (levels.entryLow !== undefined) {
+  const label = prior ? 'Prior ' : ''
+  const options = levels ? [
+    [levels.entry, label + 'Entry', palette.entry, chartApi.LineStyle.Dashed],
+    [levels.stop, label + 'Stop', palette.stop, chartApi.LineStyle.Solid],
+    [levels.target, label + 'Target', palette.target, chartApi.LineStyle.Solid],
+  ] : range ? [
+    [range.high, 'Range high', '#969c90', chartApi.LineStyle.Dotted],
+    [range.low, 'Range low', '#969c90', chartApi.LineStyle.Dotted],
+  ] : []
+  if (levels?.entryLow !== undefined) {
     options.push(
       [levels.entryLow, 'Zone low', palette.entry, chartApi.LineStyle.Dotted],
       [levels.entryHigh, 'Zone high', palette.entry, chartApi.LineStyle.Dotted],
@@ -124,8 +132,10 @@ function renderChart({ fit = false } = {}) {
   const defaultMessage = isReplay ? 'Run a backtest to see trades here'
     : marketError ? 'No market data available' : 'Loading gold prices'
   emptyChart(ohlc.length ? '' : defaultMessage)
-  const plot = isReplay ? selectedTrade : displayedSetup()
-  plotLevels(plot)
+  const active = displayedSetup()
+  const plot = isReplay ? selectedTrade : active ?? reviewedSetup
+  const range = isReplay || snapshot?.session?.phase === 'outside-window' ? null : snapshot?.session?.range
+  plotLevels(plot, range, !isReplay && !active && Boolean(reviewedSetup))
   plotMarkers(isReplay ? report?.trades ?? [] : [], new Set(ohlc.map(bar => bar.time)), isReplay ? null : plot)
   byId('chart-caption').textContent = source?.source
     ? source.source + ' · Bid candles · UTC'
@@ -163,16 +173,51 @@ function displayedSetup() {
   return { ...snapshot.setup, ...snapshot.plan }
 }
 
+function showWaitingState(session) {
+  const messages = {
+    'outside-window': ['Outside the entry window', 'The opening range forms during the first 30 minutes of the next session.'],
+    'building-range': ['Building the opening range', 'Collecting five-minute candles until ' + localTime.format(session.rangeEndsAt) + ' local time.'],
+    'incomplete-range': ['Opening range incomplete', 'This setup requires all six opening-range candles.'],
+    'waiting-breakout': ['Watching for a breakout', 'Waiting for a five-minute close beyond the range in the 15-minute trend direction.'],
+    'waiting-retest': ['Breakout found · Watching the retest',
+      'Waiting for the breakout level at ' + priceText(session.breakout?.level) + ' to hold on a closed candle.'],
+    expired: ['Entry window expired', 'This session’s confirmed setup has expired. Review it on the chart or wait for the next session.'],
+    confirmed: ['Watching confirmed setup', 'Checking the bid, ask, and entry zone.'],
+  }
+  setStatus(...(messages[session.phase] ?? messages['waiting-breakout']))
+}
+
 function renderMarket() {
   const active = displayedSetup()
+  const session = snapshot?.session
+  if (active) reviewedSetup = undefined
+  const levels = active ?? reviewedSetup
   const isReady = active && !tracked && snapshot.plan
   const quote = snapshot?.quote
   const quoteFresh = snapshot?.quoteFresh && quote && Date.now() - quote.time < 15_000 && !marketError
-  showQuote(quote, snapshot?.source ?? archive?.source ?? 'Dukascopy',
+  showQuote(quote, snapshot?.source ?? archive?.source ?? 'FXOpen',
     quoteFresh, archive?.bars?.at(-1))
   byId('track-form').hidden = !isReady
   byId('finish-trade').hidden = !tracked
   byId('pause-alerts').textContent = paused ? 'Resume setup alerts' : 'Pause setup alerts'
+  const hours = byId('session-hours')
+  hours.hidden = !session
+  if (session) {
+    hours.textContent = session.phase === 'outside-window'
+      ? 'Next ' + session.name + ' window · ' + localDayTime.format(session.nextStart)
+      : session.name + ' window · ' + localTime.format(session.start) + ' to ' + localTime.format(session.end) + ' local time'
+  }
+  byId('session-range').hidden = !session?.range || session.phase === 'outside-window'
+  byId('range-high').textContent = priceText(session?.range?.high)
+  byId('range-low').textContent = priceText(session?.range?.low)
+  const reviewButton = byId('review-setup')
+  reviewButton.hidden = Boolean(active) || !snapshot?.recentSetup
+  reviewButton.textContent = reviewedSetup ? 'Return to current chart' : 'Review last setup'
+  const reference = byId('reference-note')
+  reference.hidden = !reviewedSetup
+  reference.textContent = reviewedSetup
+    ? 'Prior ' + (reviewedSetup.direction > 0 ? 'long' : 'short') + ' setup · ' + localDayTime.format(reviewedSetup.confirmedAt)
+    : ''
 
   if (tracked) {
     let exitReason = tracked.exitReason
@@ -196,24 +241,33 @@ function renderMarket() {
     setStatus('Quote unavailable', marketError, 'warn')
   } else if (!snapshot) {
     setStatus('Connecting', 'Looking for current XAUUSD quotes.')
+  } else if (!session) {
+    setStatus('Checking session', 'Looking for the session window and opening range.')
+  } else if (session.phase === 'outside-window') {
+    showWaitingState(session)
   } else if (!quoteFresh || !snapshot.chartFresh) {
     setStatus('Waiting for current data', 'Entry alerts require fresh bid and ask quotes plus a closed 5-minute candle.')
   } else if (isReady) {
     setStatus((active.direction > 0 ? 'Long' : 'Short') + ' · Entry ready',
-      'Research signal valid through ' + utc(active.expiresAt).slice(11) + ' UTC.', 'good')
+      'Research signal valid through ' + localTime.format(active.expiresAt) + ' local time.', 'good')
     byId('manual-fill').placeholder = active.entry.toFixed(2)
   } else if (active) {
-    setStatus('Watch · Retest confirmed', 'Waiting for an eligible quote inside the entry zone.')
+    const blocks = {
+      delay: 'Waiting for a quote after the entry delay.',
+      spread: 'The spread is above the $' + DEFAULTS.maxSpread.toFixed(2) + ' limit.',
+      'outside-zone': 'The executable price is outside the entry zone.',
+    }
+    setStatus('Watch · Retest confirmed', blocks[snapshot.blockedBy] ?? 'Waiting for an eligible quote inside the entry zone.')
   } else {
-    setStatus('Waiting for a setup', 'Watching the selected session for a breakout and confirmed retest.')
+    showWaitingState(session)
   }
-  byId('entry-level').textContent = active?.entryLow !== undefined
-    ? priceText(active.entryLow) + ' – ' + priceText(active.entryHigh)
-    : priceText(active?.entry)
-  byId('stop-level').textContent = priceText(active?.stop)
-  byId('target-level').textContent = priceText(active?.target)
-  const risk = active && Math.abs(active.entry - active.stop)
-  const reward = active && Math.abs(active.target - active.entry)
+  byId('entry-level').textContent = levels?.entryLow !== undefined
+    ? priceText(levels.entryLow) + ' – ' + priceText(levels.entryHigh)
+    : priceText(levels?.entry)
+  byId('stop-level').textContent = priceText(levels?.stop)
+  byId('target-level').textContent = priceText(levels?.target)
+  const risk = levels && Math.abs(levels.entry - levels.stop)
+  const reward = levels && Math.abs(levels.target - levels.entry)
   byId('reward-risk').textContent = risk ? (Math.max(0, reward - DEFAULTS.slippage - DEFAULTS.commission) /
     (risk + DEFAULTS.slippage + DEFAULTS.commission)).toFixed(2) + 'R' : '—'
 }
@@ -243,7 +297,7 @@ async function pollMarket() {
           const sample = await readJson('/api/sample')
           archive = { source: sample.source, bars: sample.bars }
         } catch {
-          archive = { source: 'Dukascopy', bars: [] }
+          archive = { source: 'FXOpen history', bars: [] }
         }
       }
     }
@@ -353,10 +407,21 @@ chart.subscribeCrosshairMove(({ time, seriesData }) => {
 })
 
 byId('market-session').addEventListener('change', () => {
-  if (snapshot) snapshot = { ...snapshot, setup: null, plan: null }
+  reviewedSetup = undefined
+  if (snapshot) snapshot = { ...snapshot, session: null, recentSetup: null, setup: null, plan: null }
   renderMarket()
   renderChart()
   void pollMarket()
+})
+byId('review-setup').addEventListener('click', () => {
+  reviewedSetup = reviewedSetup ? undefined : snapshot?.recentSetup
+  renderMarket()
+  renderChart({ fit: !reviewedSetup })
+  if (reviewedSetup) {
+    const signal = secondsFor(reviewedSetup.signalBar)
+    const padding = interval * 60 * 20
+    chart.timeScale().setVisibleRange({ from: signal - padding, to: signal + padding })
+  }
 })
 byId('pause-alerts').addEventListener('click', () => {
   paused = !paused

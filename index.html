@@ -53,9 +53,15 @@
       <aside class="card side" id="market-panel">
         <div class="card-head"><div><h2>Trade setup</h2><small>Session breakout and retest</small></div></div>
         <div class="panel-body">
-          <label>Session<select id="market-session"><option>New York</option><option>London</option></select></label>
+          <label>Session<select id="market-session"><option value="Auto">Auto · London and New York</option><option>New York</option><option>London</option></select></label>
           <div class="status" id="market-status" aria-live="polite">Connecting</div>
           <p class="hint" id="status-detail">Looking for current XAUUSD quotes.</p>
+          <p class="hint compact" id="session-hours" hidden></p>
+          <dl class="levels range-levels" id="session-range" hidden>
+            <div><dt>Opening range high</dt><dd id="range-high">—</dd></div>
+            <div><dt>Opening range low</dt><dd id="range-low">—</dd></div>
+          </dl>
+          <p class="hint compact" id="reference-note" hidden></p>
           <dl class="levels">
             <div><dt>Entry zone</dt><dd id="entry-level">—</dd></div>
             <div><dt>Stop-loss</dt><dd id="stop-level">—</dd></div>
@@ -67,6 +73,7 @@
             <button class="primary" type="submit">Track my trade</button>
           </form>
           <button type="button" class="secondary" id="finish-trade" hidden>Stop tracking</button>
+          <button type="button" class="secondary" id="review-setup" hidden>Review last setup</button>
           <button type="button" class="secondary" id="pause-alerts">Pause setup alerts</button>
           <p class="hint compact">Check your trading platform's quotes and restricted news calendar before acting on an alert.</p>
         </div>

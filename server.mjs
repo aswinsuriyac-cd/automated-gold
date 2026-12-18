@@ -1,13 +1,13 @@
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { getHistoricalRates, getRealTimeRates } from 'dukascopy-node'
-import { DAY, M5, entryPlan, findSetups, parseSettings, runReplay } from './strategy.mjs'
+import { getHistoricalRates } from 'dukascopy-node'
+import { DAY, M5, inspectEntry, inspectSession, parseSettings, runReplay } from './strategy.mjs'
 
 const port = Number(process.env.PORT ?? 3080)
 const account = process.env.OANDA_PRACTICE_ACCOUNT
 const token = process.env.OANDA_PRACTICE_TOKEN
 const useOanda = Boolean(account && token)
-const feedName = useOanda ? 'OANDA Practice' : 'Dukascopy'
+const feedName = useOanda ? 'OANDA Practice' : 'FXOpen'
 const instrument = 'xauusd'
 const cacheOptions = { useCache: true, cacheFolderPath: 'data/dukascopy', wafMode: 'off' }
 let replayBusy = false
@@ -110,13 +110,23 @@ async function historicalTicks(from, to) {
   return ticks.sort((a, b) => a.time - b.time)
 }
 
-async function candleHistory() {
-  const to = Date.now()
-  const raw = await getHistoricalRates({
-    instrument, timeframe: 'm5', priceType: 'bid', format: 'json',
-    dates: { from: new Date(to - 7 * DAY), to: new Date(to) }, ...cacheOptions,
+async function fxOpen(path) {
+  const reply = await fetch('https://ttlivewebapi.fxopen.net/api/v2/public/' + path, {
+    signal: AbortSignal.timeout(8_000),
   })
-  return raw.map(({ timestamp, open, high, low, close }) => ({ time: timestamp, open, high, low, close }))
+  if (!reply.ok) throw new Error('FXOpen returned HTTP ' + reply.status + '.')
+  return reply.json()
+}
+
+async function fxOpenBars() {
+  const query = new URLSearchParams({ timestamp: String(Date.now()), count: '-650' })
+  const payload = await fxOpen('quotehistory/XAUUSD/M5/bars/bid?' + query)
+  if (payload.Symbol !== 'XAUUSD' || !Array.isArray(payload.Bars)) {
+    throw new Error('FXOpen did not return XAUUSD candles.')
+  }
+  return payload.Bars.map(({ Timestamp, Open, High, Low, Close }) => ({
+    time: Timestamp, open: Open, high: High, low: Low, close: Close,
+  }))
 }
 
 async function oanda(path) {
@@ -135,8 +145,11 @@ async function getQuote() {
     const tick = normalizeTick(Date.parse(item.time), item.bids[0]?.price, item.asks[0]?.price)
     return tick && { ...tick, tradeable: item.tradeable ?? item.status === 'tradeable' }
   }
-  const [item] = await getRealTimeRates({ instrument, timeframe: 'tick', last: 1, format: 'json', wafMode: 'off' })
-  return item && normalizeTick(item.timestamp, item.bidPrice, item.askPrice)
+  const payload = await fxOpen('tick/XAUUSD')
+  const item = payload.find(tick => tick.Symbol === 'XAUUSD')
+  if (!item) throw new Error('FXOpen did not return an XAUUSD quote.')
+  const tick = normalizeTick(item.Timestamp, item.BestBid?.Price, item.BestAsk?.Price)
+  return tick && { ...tick, tradeable: item.IndicativeTick === false && item.TickType === 'Normal' }
 }
 
 async function getLiveBars() {
@@ -147,8 +160,7 @@ async function getLiveBars() {
       low: Number(bid.l), close: Number(bid.c), complete,
     }))
   }
-  const raw = await getRealTimeRates({ instrument, timeframe: 'm5', priceType: 'bid', last: 650, format: 'json', wafMode: 'off' })
-  return raw.map(({ timestamp: time, open, high, low, close }) => ({ time, open, high, low, close }))
+  return fxOpenBars()
 }
 
 function cacheResult(previous, load, maxAge) {
@@ -156,7 +168,11 @@ function cacheResult(previous, load, maxAge) {
   return { requestedAt: Date.now(), promise: load().catch(error => ({ error })) }
 }
 
-async function currentMarket(settings) {
+async function currentMarket(query) {
+  const inputs = new URLSearchParams(query)
+  const selection = inputs.get('session') ?? 'New York'
+  if (selection === 'Auto') inputs.delete('session')
+  const settings = parseSettings(inputs)
   quoteCache = cacheResult(quoteCache, getQuote, 4_000)
   liveBars = cacheResult(liveBars, getLiveBars, 10_000)
   const [quote, candles] = await Promise.all([quoteCache.promise, liveBars.promise])
@@ -169,11 +185,11 @@ async function currentMarket(settings) {
   const closed = chartBars.filter(bar => bar.complete !== false && bar.time + M5 <= now)
   const quoteFresh = Boolean(quote && quote.tradeable !== false && now - quote.time < 15_000 && quote.time <= now + 3000)
   const chartFresh = closed.at(-1)?.time === Math.floor(now / M5) * M5 - M5
-  const setup = findSetups(closed, settings, now).at(-1)
-  const active = setup?.expiresAt > now ? setup : null
+  const { session, setup, recentSetup } = inspectSession(closed, settings, now, selection)
+  const entry = setup && chartFresh && quoteFresh ? inspectEntry(setup, quote, settings, now) : {}
   return {
-    source: feedName, now, quote: quote ?? null, quoteFresh, chartFresh,
-    bars: chartBars, setup: active, plan: active && chartFresh && quoteFresh ? entryPlan(active, quote, settings, now) : null,
+    source: feedName, now, quote: quote ?? null, quoteFresh, chartFresh, bars: chartBars,
+    session, setup, recentSetup, plan: entry.plan ?? null, blockedBy: entry.blockedBy ?? null,
   }
 }
 
@@ -213,11 +229,11 @@ createServer(async (request, response) => {
       return
     }
     if (request.method === 'GET' && pathname === '/api/market') {
-      json(response, 200, await currentMarket(parseSettings(searchParams)))
+      json(response, 200, await currentMarket(searchParams))
       return
     }
     if (request.method === 'GET' && pathname === '/api/history') {
-      json(response, 200, { source: 'Dukascopy', bars: await candleHistory() })
+      json(response, 200, { source: 'FXOpen history', bars: await fxOpenBars() })
       return
     }
     if (request.method === 'GET' && pathname === '/api/sample') {

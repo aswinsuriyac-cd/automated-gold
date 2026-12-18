@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULTS, M5, entryPlan, findSetups, getExitReason, runReplay } from './strategy.mjs'
+import { DEFAULTS, M5, entryPlan, findSetups, getExitReason, inspectEntry, inspectSession, runReplay } from './strategy.mjs'
 
 const from = Date.parse('2025-02-03T00:00:00Z')
 const begin = Date.parse('2025-02-03T13:00:00Z')
@@ -42,6 +42,36 @@ test('misses a setup if the only possible quotes are outside the allowed window 
   assert.equal(result.trades.length, 0)
   const [setup] = findSetups(result.bars, DEFAULTS, to)
   assert.equal(entryPlan(setup, { time: setup.expiresAt, bid: setup.entry, ask: setup.entry }, DEFAULTS), null)
+})
+
+test('live session reports range progress, retest, and expired setups without changing replay signals', () => {
+  const { bars } = runReplay(dataset(), DEFAULTS, from, to)
+  assert.equal(inspectSession(bars, DEFAULTS, begin - 1).session.phase, 'outside-window')
+  const opening = inspectSession(bars, DEFAULTS, begin + M5).session
+  assert.equal(opening.phase, 'building-range')
+  assert.equal(opening.range.candles, 1)
+  assert.equal(inspectSession(bars, DEFAULTS, begin + 6 * M5).session.phase, 'waiting-breakout')
+  const watching = inspectSession(bars, DEFAULTS, trigger - 1)
+  assert.equal(watching.session.phase, 'waiting-retest')
+  assert.equal(watching.session.breakout.level, 2001)
+  const confirmed = inspectSession(bars, DEFAULTS, trigger)
+  assert.equal(confirmed.session.phase, 'confirmed')
+  const expired = inspectSession(bars, DEFAULTS, confirmed.setup.expiresAt)
+  assert.equal(expired.session.phase, 'expired')
+  assert.equal(expired.setup, null)
+  assert.deepEqual(expired.recentSetup, confirmed.setup)
+  assert.equal(inspectEntry(confirmed.setup, { time: trigger + 5000, bid: 2001.5, ask: 2002.5 }, DEFAULTS).blockedBy, 'spread')
+})
+
+test('automatic monitoring follows London and New York with local session offsets', () => {
+  const marchFriday = Date.parse('2025-03-07T15:00:00Z')
+  const saturday = Date.parse('2025-03-08T09:00:00Z')
+  const monday = Date.parse('2025-03-10T12:45:00Z')
+  assert.equal(inspectSession([], DEFAULTS, marchFriday, 'Auto').session.name, 'New York')
+  assert.equal(inspectSession([], DEFAULTS, saturday, 'Auto').session.nextStart, Date.parse('2025-03-10T08:00:00Z'))
+  const newYork = inspectSession([], DEFAULTS, monday, 'Auto').session
+  assert.equal(newYork.name, 'New York')
+  assert.equal(newYork.start, Date.parse('2025-03-10T12:00:00Z'))
 })
 
 test('short exits use the ask price while long exits use the bid', () => {
